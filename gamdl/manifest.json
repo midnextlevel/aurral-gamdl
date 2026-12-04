@@ -1,0 +1,63 @@
+{
+  "id": "gamdl",
+  "name": "Apple Music (gamdl)",
+  "version": "1.2.2",
+  "api": 1,
+  "description": "Downloads songs and albums from Apple Music with gamdl using your own subscription (256 kbps AAC, or lossless as FLAC through Wrapper v2), and imports Apple Music playlists. gamdl must be installed where Aurral runs.",
+  "repository": "https://github.com/midnextlevel/aurral-gamdl",
+  "uses": [
+    "itunes.apple.com (search)",
+    "music.apple.com through gamdl",
+    "Your Apple Music account and playlists",
+    "Wrapper v2, when set"
+  ],
+  "settings": [
+    {
+      "key": "mediaUserToken",
+      "label": "Media User Token",
+      "type": "password",
+      "help": "The media-user-token cookie from music.apple.com while signed in, for 256 kbps AAC. Not needed with Wrapper v2."
+    },
+    {
+      "key": "cookiesPath",
+      "label": "Cookies file",
+      "type": "text",
+      "help": "Netscape cookies.txt exported from music.apple.com, used when there's no token or Wrapper. Defaults to cookies.txt in the plugin's data folder."
+    },
+    {
+      "key": "wrapperUrl",
+      "label": "Wrapper v2 URL",
+      "type": "text",
+      "help": "For lossless, like http://192.168.1.20:8080. Sign in to Wrapper once first (see README). When set, the token and cookies aren't used, and lossless is saved as FLAC."
+    },
+    {
+      "key": "hires",
+      "label": "Allow hi-res lossless",
+      "type": "boolean",
+      "help": "With Wrapper v2: up to 24-bit/192 kHz when Apple has it, at several times the file size. Off keeps lossless at up to 48 kHz."
+    },
+    {
+      "key": "storefront",
+      "label": "Storefront",
+      "type": "text",
+      "help": "Two-letter country of your Apple Music account, like ph or us. Defaults to us."
+    },
+    {
+      "key": "gamdlPath",
+      "label": "gamdl command",
+      "type": "text",
+      "help": "Full path when gamdl isn't on Aurral's PATH, like /root/.local/bin/gamdl. Defaults to gamdl."
+    }
+  ],
+  "test": true,
+  "downloadSource": {
+    "albums": true,
+    "upgrades": true
+  },
+  "importList": {
+    "label": "Apple Music",
+    "hosts": [
+      "music.apple.com"
+    ]
+  }
+}
