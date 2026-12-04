@@ -1,0 +1,75 @@
+# How it works
+
+The details behind the plugin, for the curious. You don't need any of this to use it; the [README](../README.md) covers setup.
+
+## Searching
+
+- Searches go to Apple's public **iTunes Search API**, in the country set in **Storefront**, so results match what your account can play.
+- Apple allows about 20 searches a minute. The plugin spaces searches about 3 seconds apart, and pauses for a minute if Apple says it's searching too fast. Aurral retries anything that couldn't be searched.
+- **Typos in Apple's catalog.** Sometimes Apple's title is spelled differently from everyone else's (for example "Fraily" for "Frailty"). When nothing in the results comes close to the title you asked for, the plugin searches again by artist and album (for songs) or by artist (for albums), and Aurral's own matching picks the right one.
+- **Editions Apple Music can't stream.** Some albums in the iTunes catalog are for sale only and can't be streamed. Album search checks every result with one extra lookup, and leaves out albums whose tracks can't be streamed, so gamdl isn't asked for an album it would skip track by track. If that check fails, the results are returned unfiltered.
+
+## Downloading
+
+- The plugin runs `gamdl rip` with the song or album link, into the empty folder Aurral provides. Aurral then checks, tags and files the result like it does for any other download source.
+- **Sign-in, in this order:** Wrapper v2 if **Wrapper v2 URL** is set, otherwise the **Media User Token**, otherwise the cookies file. The token is handed to gamdl through an environment variable, not on the command line, so it doesn't show up in the list of running processes.
+- **One or two at a time.** Up to two downloads run at once, or one with Wrapper v2. A song gets up to 10 minutes and an album up to 28 minutes before the download is stopped.
+- **File permissions.** gamdl saves files that only their owner can read. The plugin makes them readable by everyone (`644`), so other apps on your server, like Navidrome, can play them.
+- **When gamdl skips every track**, for example because the edition isn't streamable or isn't available in your country, the plugin reports it as a failed download with the reason. Aurral then tries the next result or the next source.
+
+## Quality
+
+| Sign-in | What you get | Saved as |
+| --- | --- | --- |
+| Media User Token or cookies | 256 kbps AAC | `.m4a` |
+| Wrapper v2 | Lossless ALAC, up to 48 kHz | `.flac` |
+| Wrapper v2 with **Allow hi-res lossless** | Lossless ALAC, up to 24-bit/192 kHz | `.flac` |
+
+**Why FLAC?** Aurral only rates lossless audio when it's FLAC, and rejects ALAC files as "quality unknown". So the plugin converts ALAC to FLAC with ffmpeg. The conversion is lossless and keeps the tags, cover art and lyrics. When Apple has no lossless version of a song, the AAC version is downloaded instead.
+
+## Upgrades
+
+Aurral can replace songs you already have with better copies, from download sources that say they can upgrade. This plugin is one of them.
+
+- **With a token or cookies**, the plugin offers to upgrade 128 kbps MP3 and AAC files only. Apple's "256 kbps" AAC actually measures about 252 kbps, so Aurral labels it "AAC 192". If the plugin offered to upgrade anything below 256, it would download the same Apple song again and again.
+- **With Wrapper v2**, it offers to upgrade anything that isn't FLAC yet.
+
+## Lyrics
+
+gamdl embeds the lyrics in each song file. When Apple has timed lyrics, they're saved in LRC format, with a timestamp on each line; otherwise the plain text is saved. No separate `.lrc` file is written.
+
+Aurral keeps embedded lyrics and serves timed ones as synced lyrics through its Subsonic API (`getLyricsBySongId`), so apps that support it scroll the lyrics with the song. Navidrome reads them too.
+
+## Playlist import
+
+Reading a playlist from Apple Music needs gamdl's own code, so the plugin uses a small Python helper, `gamdl/playlist.py`, next to `index.js`. It runs with the same Python that gamdl is installed in, which the plugin finds from the **gamdl command** setting.
+
+- Public playlist links (Apple's, and the ones you've shared) work without signing in.
+- Library playlists (`music.apple.com/library/playlist/…`) need your token, cookies or Wrapper v2.
+- Music videos are skipped, and up to 5,000 songs are read from one playlist.
+- Aurral downloads the songs through all your sources in order, and, with sync on, reads the playlist again on its own schedule.
+
+## Settings
+
+| Setting | What it's for |
+| --- | --- |
+| **Media User Token** | Your `media-user-token` from music.apple.com, for 256 kbps AAC. Not needed with Wrapper v2. |
+| **Cookies file** | A Netscape `cookies.txt` from music.apple.com, used when there's no token or Wrapper. Defaults to `cookies.txt` in the plugin's data folder. |
+| **Wrapper v2 URL** | For lossless, like `http://192.168.1.20:8080`. When it's set, the token and cookies aren't used. See the [lossless guide](lossless.md). |
+| **Allow hi-res lossless** | With Wrapper v2: up to 24-bit/192 kHz when Apple has it, at several times the file size. Off keeps lossless at up to 48 kHz. |
+| **Storefront** | The two-letter country of your Apple Music account, like `us` or `ph`. Defaults to `us`. |
+| **gamdl command** | gamdl's full path, if Aurral can't find it on its own, like `/root/.local/bin/gamdl`. Defaults to `gamdl`. |
+
+## Versions
+
+- Aurral 3.0 or newer. Plugins are still in beta in Aurral; this plugin is tested on 3.2.0.
+- gamdl 4.0 or newer, tested with 4.1.1.
+- For lossless: Wrapper v2 1.0.0 exactly, and ffmpeg on the Aurral machine.
+
+## Logs
+
+Everything gamdl prints goes to Aurral's log, under `plugin:gamdl`. You can read it in **Settings → Status → Logs**. On the community-scripts LXC, you can also follow it live from the container's shell:
+
+```bash
+journalctl -u aurral -f | grep plugin:gamdl
+```

@@ -1,44 +1,55 @@
 # Apple Music (gamdl) for Aurral
 
-An [Aurral](https://github.com/lklynet/aurral) download source that gets songs and albums from Apple Music with [gamdl](https://github.com/glomatico/gamdl), using your own Apple Music subscription.
+Get songs, albums and playlists from your own Apple Music subscription, straight into [Aurral](https://github.com/lklynet/aurral).
 
-- **Search:** Apple's public iTunes Search API, in your account's storefront. When nothing comes close to the title, for example a typo in Apple's catalog ("Fraily" for "Frailty"), it searches again by artist and album, and Aurral's matching picks the right song.
-- **Download:** `gamdl rip` into the empty folder Aurral provides. Aurral then checks, tags and files the result like any other source.
-- **Quality:**
-  - With a Media User Token or cookies: 256 kbps AAC (`.m4a`).
-  - With [Wrapper v2](https://github.com/glomatico/wrapper-v2): lossless ALAC, **saved as FLAC**. Aurral only rates lossless audio when it's FLAC and rejects ALAC files as "quality unknown". The conversion is lossless and keeps the tags, cover art and lyrics. A track Apple has no lossless version of comes down as AAC.
-- **Streamable editions only:** album search skips iTunes purchase-only editions that Apple Music can't stream, so gamdl isn't run on an album it would skip track by track.
-- **Synced lyrics:** timed lyrics are embedded in each file when Apple has them (plain text otherwise). Aurral keeps them and serves them as synced lyrics through its Subsonic API (`getLyricsBySongId`), so apps can scroll them with the song. Navidrome reads them too.
-- **Quality upgrades:** the plugin counts as an upgrade source, so Aurral can replace 128 kbps files (for example from yt-dlp) with Apple's AAC. Apple's 256 kbps AAC measures about 252 kbps, so Aurral labels it "AAC 192"; the plugin doesn't offer to upgrade those, so it never downloads the same song twice. With Wrapper v2, it upgrades anything that isn't FLAC yet.
-- Tracks and whole albums. Up to two downloads run at a time, or one with Wrapper v2.
-- **Playlist import:** paste an Apple Music playlist link into Aurral's **Import playlist**, including your own library playlists. Aurral then gets the songs through all your download sources, and can keep the playlist synced.
+This plugin connects Aurral to [gamdl](https://github.com/glomatico/gamdl), a free tool that downloads from Apple Music. After a one-time setup, you keep requesting music in Aurral the way you always do, and Aurral can now get it from Apple Music.
 
-Requires Aurral 3.0 or newer (plugins are in beta; tested on 3.2.0) and **gamdl 4.0 or newer** (tested with 4.1.1). Lossless also needs `ffmpeg` on the Aurral machine, and **Wrapper v2 1.0.0** exactly.
+## What you get
+
+- **Songs and albums from Apple Music**, in the same quality the Apple Music app streams.
+- **Your Apple Music playlists in Aurral.** Paste a playlist link and Aurral brings in every song. It can keep the playlist in sync as you add songs.
+- **Lyrics that scroll with the song.** When Apple has timed lyrics, they're saved inside each song, and music apps that support synced lyrics show them line by line.
+- **Better copies of low-quality songs.** Aurral can swap 128 kbps songs, like ones from YouTube, for the Apple Music version.
+- **Lossless (optional).** With some extra setup you can get CD quality or better, saved as FLAC. See the [lossless guide](docs/lossless.md).
+
+## What you need
+
+- Aurral 3.0 or newer (tested on 3.2.0)
+- An active Apple Music subscription
+- A few minutes on the command line of the machine where Aurral runs, to install gamdl once
 
 ## Disclaimer
 
-This is an unofficial personal project. It is not affiliated with, endorsed by or supported by Apple, the gamdl or Wrapper v2 projects, or Aurral.
+Please read this before you use the plugin.
 
-- **Your own subscription, your own library.** The plugin only works with your own active Apple Music subscription, and is meant for keeping a personal copy of music you already have access to. Don't share or redistribute what you download.
-- **It may break Apple's terms and the law where you live.** Apple's Media Services Terms forbid tampering with or circumventing the service's security technology, which is what gamdl and Wrapper v2 do. Copyright and anti-circumvention laws differ by country, and Apple may suspend accounts that use these tools. Check what applies to you. You use this plugin at your own risk and are responsible for how you use it.
-- **No Apple software, keys or decryption code are included.** This repository contains no decryption code, Apple Music apps or APKs, keys or account data, and doesn't link to any. It runs gamdl, which you install yourself, and searches Apple's public iTunes Search API.
-- Provided as is, without warranty. See [LICENSE](LICENSE).
+- **This is an unofficial personal project.** It isn't made, endorsed or supported by Apple, the gamdl or Wrapper v2 projects, or Aurral.
+- **Use it only with your own subscription, for your own listening.** Don't share or redistribute the music you download.
+- **It may break Apple's terms and the law where you live.** Apple's Media Services Terms forbid getting around the security technology that protects its music, and that's what gamdl and Wrapper v2 do. Copyright laws are different in every country, and Apple may suspend accounts that use tools like these. Check what applies to you. You use this plugin at your own risk, and you're responsible for how you use it.
+- **No Apple software is included.** This repository has no Apple apps or APKs, keys, account data or decryption code, and doesn't link to any. It runs gamdl, which you install yourself, and uses Apple's public iTunes search.
+- **No warranty.** The plugin is provided as is. See [LICENSE](LICENSE).
 
-## 1. Install gamdl where Aurral runs
+## Setup
 
-gamdl has to be on the same machine (or LXC/container) as Aurral, because the plugin runs it as a command.
+### Step 1: Install gamdl
 
-On a Debian/Ubuntu LXC (for example the community-scripts Aurral LXC), as root:
+gamdl has to be installed on the same machine as Aurral, because the plugin runs it there.
+
+**Proxmox LXC, Debian or Ubuntu** (for example, the community-scripts Aurral LXC)
+
+Open a shell inside the container. On Proxmox, click the container, then **Console**, or run `pct enter <container ID>` on the Proxmox host. Then run these as root:
 
 ```bash
 apt update && apt install -y pipx
 PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install "gamdl[widevine]"
-gamdl --version   # should print 4.x
+gamdl --version
 ```
 
-Installing into `/usr/local/bin` keeps gamdl on Aurral's `PATH`. If you install it somewhere else, put the full path in the plugin's **gamdl command** setting. To update gamdl later: `PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx upgrade gamdl`.
+If the last command prints a version starting with `4`, gamdl is ready.
 
-**Docker:** the official image has Python 3 and ffmpeg but not gamdl. Build a small image on top of it:
+<details>
+<summary><b>Docker</b></summary>
+
+The official Aurral image doesn't include gamdl, so you build a small image on top of it. Save this as `Dockerfile` in an empty folder:
 
 ```dockerfile
 FROM ghcr.io/lklynet/aurral:latest
@@ -49,93 +60,103 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3-venv \
  && rm -rf /var/lib/apt/lists/*
 ```
 
-## 2. Sign in: AAC or lossless
+Build it with `docker build -t aurral-gamdl .` in that folder, then use `aurral-gamdl` as the image in your Compose file or Unraid template, in place of `ghcr.io/lklynet/aurral`. Your settings and library stay where they are.
 
-### AAC: Media User Token
+</details>
 
-Open <https://music.apple.com> in Chrome, Edge or Firefox and sign in. Open DevTools (F12) → **Application** (Firefox: **Storage**) → **Cookies** → `https://music.apple.com`, and copy the value of `media-user-token`. It lasts for months; when downloads start failing to sign in, copy a fresh one.
+### Step 2: Add the plugin to Aurral
 
-Or export Netscape-format cookies from music.apple.com with a browser extension and save them as `cookies.txt` in the plugin's data folder (`<Aurral data dir>/plugin-data/gamdl/cookies.txt`), or set **Cookies file** to its path.
-
-### Lossless: Wrapper v2
-
-Wrapper v2 is gamdl's companion server. It runs Apple Music's Android libraries in Docker and signs in with your Apple ID. Its own [README](https://github.com/glomatico/wrapper-v2) is the reference; in short:
-
-1. **Pick a Docker host.** It needs Linux x86-64 or ARM64, Docker with Compose 2.24+, and the `SYS_ADMIN` and `SYS_CHROOT` capabilities, because it uses namespaces and chroot. A VM is the safe choice. Docker nested in an LXC may not allow it.
-2. **Get the exact Apple Music APK** it supports: **3.6.0-beta, build 1109**, for your architecture (`.apk` or `.apkm`). You supply this yourself; the build checks its hashes and refuses anything else.
-3. **Build and start it** on that host:
-   ```bash
-   git clone https://github.com/glomatico/wrapper-v2.git && cd wrapper-v2
-   ./tools/build-docker.sh /path/to/AppleMusic.apkm
+1. In Aurral, go to **Settings → Plugins**.
+2. Under **Install from a link**, paste this link and press **Check**:
    ```
-   The first build downloads the Android NDK and toolchains, so it takes a while and needs a few GB of disk. The image it builds contains Apple's libraries: keep it private and never push it to a registry.
-4. **Let Aurral reach it.** Wrapper listens only on `127.0.0.1:8080` by default. Next to `compose.yaml`, create `compose.override.yaml` with your host's LAN address:
-   ```yaml
-   services:
-     wrapper:
-       ports: !override
-         - "192.168.1.20:8080:80"
+   https://github.com/midnextlevel/aurral-gamdl
    ```
-   Then `docker compose up -d` and check it from the Aurral machine: `curl http://192.168.1.20:8080/info`.
-   **Never expose Wrapper to the internet** (no port forward, no reverse proxy). It has no password, and `/session/credentials` hands out your Apple account session.
-5. **Sign in once**, from a shell on the Aurral machine, with any song link (Apple Music → Share → Copy Link):
-   ```bash
-   gamdl --no-config rip --auth-mode wrapper --wrapper-url http://192.168.1.20:8080 \
-     --output-dir /tmp/gamdl-test --no-database --song-codec-priority alac-lossless "PASTE_SONG_LINK"
-   rm -rf /tmp/gamdl-test
-   ```
-   gamdl asks for your Apple ID, password and two-factor code. Wrapper keeps the session in its Docker volume, so the plugin never needs your password. Don't delete that volume (`docker compose down -v` does), or you'll have to sign in again.
+3. Press **Install**.
 
-## 3. Install the plugin
+<details>
+<summary>Prefer to copy the files yourself?</summary>
 
-Either:
+Download this repository (**Code → Download ZIP**), and copy its `gamdl` folder into Aurral's plugins folder, so you end up with `plugins/gamdl/manifest.json`. **Settings → Plugins** shows where that folder is. On the community-scripts LXC, it's `/opt/aurral_data/plugins/`.
 
-- **From GitHub:** in Aurral, **Settings → Plugins**, paste `https://github.com/midnextlevel/aurral-gamdl`. Aurral finds the plugin in the `gamdl` folder.
-- **By hand:** copy this repository's `gamdl` folder to `<Aurral data dir>/plugins/gamdl/` (on the community-scripts LXC: `/opt/aurral_data/plugins/gamdl/`), then open **Settings → Plugins**.
+</details>
 
-Then on the plugin's page:
+### Step 3: Connect your Apple Music account
 
-1. For AAC, fill in **Media User Token** (or use a cookies file). For lossless, fill in **Wrapper v2 URL** instead, and turn on **Allow hi-res lossless** if you want up to 24-bit/192 kHz (several times the file size).
-2. Set **Storefront** to your Apple Music account's country, for example `ph` or `us`.
-3. Press **Test**. It checks gamdl runs, search works, and for lossless that Wrapper is reachable and signed in and ffmpeg is installed.
-4. Turn the plugin on, and order it among your sources in **Settings → Downloads** (top is searched first).
-5. To replace older lossy files with lossless ones, turn on **Automatic upgrades** in **Settings → Downloads → Advanced quality**.
+The plugin signs in to Apple Music with a key from your account called the **Media User Token**. Here's how to copy it:
 
-## 4. Import Apple Music playlists
+1. On a computer, open <https://music.apple.com> in Chrome, Edge or Firefox, and sign in.
+2. Press **F12** to open the developer tools.
+3. Go to **Application** (in Firefox: **Storage**), then **Cookies**, then `https://music.apple.com`.
+4. Find `media-user-token` in the list, and copy its value. It's a long line of letters and numbers.
+5. In Aurral, open the plugin's page (**Settings → Plugins → Apple Music (gamdl)**), and paste it into **Media User Token**.
 
-In Aurral, open **Import playlist**, choose **Apple Music**, and paste a playlist link:
+The token works for months. If downloads start failing with a sign-in error, copy a new one the same way.
 
-| Playlist | Link to paste | Sign-in needed |
-| --- | --- | --- |
-| One of yours, shared | In Apple Music: the playlist → **•••** → **Share Playlist** → **Copy Link**. Looks like `https://music.apple.com/ph/playlist/name/pl.u-…` | No |
-| One of yours, from your library | On <https://music.apple.com>, open it under **Library → Playlists** and copy the address bar. Looks like `https://music.apple.com/library/playlist/p.…` | Yes: token, cookies or Wrapper v2 |
-| Apple's own playlists | **Share → Copy Link**, like `https://music.apple.com/ph/playlist/name/pl.…` | No |
+> **Keep your token private.** Anyone who has it can use your Apple Music account.
 
-Music videos in a playlist are skipped, and up to 5000 songs are imported. Aurral downloads the songs through your sources in priority order, so they don't all have to come from Apple Music. Turn on sync to have Aurral read the playlist again on its schedule.
+<details>
+<summary>Prefer a cookies file?</summary>
 
-The plugin reads playlists with a small Python helper (`gamdl/playlist.py`, kept next to `index.js`) that uses gamdl's own Python, which it finds from the gamdl command. Import your own playlists while your subscription is active.
+Export your music.apple.com cookies in Netscape format with a browser extension. Save the file as `cookies.txt` in the plugin's data folder (`plugin-data/gamdl/` inside Aurral's data folder), or put its full path in the plugin's **Cookies file** setting. Leave **Media User Token** empty.
 
-## Troubleshooting
+</details>
 
-Everything gamdl prints goes to the Aurral log under `plugin:gamdl` (**Settings → Status → Logs**, or `journalctl -u aurral -f | grep plugin:gamdl`).
+### Step 4: Test it and turn it on
 
-| Message | Fix |
+Still on the plugin's page:
+
+1. Set **Storefront** to your Apple Music account's country, as a two-letter code: `us`, `gb`, `ph`, and so on.
+2. Press **Test**. It checks that gamdl runs and that Apple Music search works.
+3. Turn the plugin on.
+4. Go to **Settings → Downloads** and put Apple Music where you want it in your list of download sources. Aurral tries them from top to bottom.
+5. Optional: to let Aurral replace low-quality songs with Apple Music versions, turn on **Automatic upgrades** in **Settings → Downloads → Advanced quality**.
+
+You're done. Request a song or album in Aurral, and it can now come from Apple Music.
+
+## Import an Apple Music playlist
+
+1. In Aurral, open **Import playlist** and choose **Apple Music**.
+2. Paste the playlist's link:
+   - **Apple's playlists, or yours that you've shared:** in Apple Music, open the playlist, tap **•••**, then **Share Playlist → Copy Link**.
+   - **A playlist in your library that you haven't shared:** on <https://music.apple.com>, open it under **Library → Playlists**, and copy the address from the browser's address bar.
+3. To have Aurral pick up songs you add to the playlist later, turn on sync.
+
+Aurral then gets the songs through all your download sources in order, so they don't all have to come from Apple Music. Music videos are skipped, and up to 5,000 songs are brought in from one playlist.
+
+## Lossless (optional)
+
+Out of the box, you get the same quality the Apple Music app streams: 256 kbps AAC. To most ears it sounds the same as CD quality.
+
+Apple also has lossless versions of most songs. To get them, you need **Wrapper v2**, a companion server that runs in Docker. It's a bigger project: you need a Linux machine with Docker, and you have to supply a specific Apple Music Android app file yourself. If you want to try it, follow the [lossless guide](docs/lossless.md).
+
+## Something not working?
+
+The plugin writes what it does to Aurral's log. Go to **Settings → Status → Logs** and look for lines that start with `plugin:gamdl`.
+
+| What you see | What to do |
 | --- | --- |
-| `Can't run "gamdl"` | gamdl isn't on Aurral's `PATH`. Set **gamdl command** to the output of `which gamdl`. |
-| `gamdl failed: Session: Authentication failed` | The token or cookies expired, or the subscription isn't active. Copy a fresh `media-user-token`. |
-| `Wrapper v2 is signed out` / `not signed in` | Run the sign-in command from step 2 again. |
-| `Can't reach Wrapper v2` | Check the container is running and the URL uses the host's LAN address, not 127.0.0.1. |
-| `Unsupported Wrapper v2 version` | gamdl 4.1 needs Wrapper v2 1.0.0 exactly. Update both together. |
-| `Lossless downloads need ffmpeg` | `apt install ffmpeg` on the Aurral machine. |
-| `Apple Music search is busy` / `rate limiting` | Apple allows about 20 searches a minute. The plugin backs off on its own; Aurral retries later. |
-| `can't load gamdl` (import) | The plugin found a Python without gamdl. Set **gamdl command** to gamdl's full path (`which gamdl`). |
-| `Couldn't read the playlist: …` | For library playlists, check the token. For shared ones, check the link opens in a browser. |
-| `Apple Music can't stream this release` | Apple Music doesn't stream that edition (iTunes purchase-only), or it isn't in your account's country. Aurral moves on to the next result or source. If it says *storefront*, check Storefront matches your account. |
-| A track isn't found | It isn't in your storefront's catalog, or the title differs a lot. Try **Manual Search** in Aurral. |
+| `Can't run "gamdl"` | Aurral can't find gamdl. On the Aurral machine, run `which gamdl`, and paste what it prints into the plugin's **gamdl command** setting. |
+| `Authentication failed` | Your token expired, or your subscription isn't active. Copy a new Media User Token ([step 3](#step-3-connect-your-apple-music-account)). |
+| `Apple Music can't stream this release` | That version of the album is only sold on iTunes, or isn't available in your country. Aurral moves on to the next result by itself. If the message mentions the *storefront*, check that **Storefront** matches your account's country. |
+| `Apple Music search is busy` | Apple allows about 20 searches a minute. The plugin waits, and Aurral tries again later. Nothing to do. |
+| A song isn't found | It may not be on Apple Music in your country, or its title is very different there. Try **Manual Search** in Aurral. |
+| `can't load gamdl` when importing a playlist | Set **gamdl command** to what `which gamdl` prints. |
+| `Couldn't read the playlist` | For a library playlist, check your token. For a shared one, check that the link opens in a browser. |
+
+For lossless problems, see the [lossless guide](docs/lossless.md#something-not-working).
+
+## Keeping it up to date
+
+- **The plugin:** open it in **Settings → Plugins** and press **Update**. If you copied the files yourself, replace the `gamdl` folder with the new one instead.
+- **gamdl:** on an LXC, run `PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx upgrade gamdl`. On Docker, build your image again.
 
 ## When your subscription ends
 
-gamdl and Wrapper v2 only work while your Apple Music subscription is active. Songs already downloaded stay in your library afterwards.
+The plugin only works while your Apple Music subscription is active. Songs you've already downloaded stay in your library.
+
+## More details
+
+Want to know how it searches, why lossless is saved as FLAC, or how upgrades are decided? See [How it works](docs/how-it-works.md).
 
 ## License
 
