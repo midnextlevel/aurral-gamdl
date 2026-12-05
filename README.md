@@ -67,7 +67,7 @@ Build it with `docker build -t aurral-gamdl .` in that folder, then use `aurral-
 ### Step 2: Add the plugin to Aurral
 
 1. In Aurral, go to **Settings → Plugins**.
-2. Under **Install from a link**, paste this link and press **Check**:
+2. Press **Install from link** at the top of the page (on Aurral 3.2 and older, the box is already on the page). Paste this link and press **Check**:
    ```
    https://github.com/midnextlevel/aurral-gamdl
    ```
@@ -76,7 +76,7 @@ Build it with `docker build -t aurral-gamdl .` in that folder, then use `aurral-
 <details>
 <summary>Prefer to copy the files yourself?</summary>
 
-Download this repository (**Code → Download ZIP**), and copy its `gamdl` folder into Aurral's plugins folder, so you end up with `plugins/gamdl/manifest.json`. **Settings → Plugins** shows where that folder is. On the community-scripts LXC, it's `/opt/aurral_data/plugins/`.
+Download this repository (**Code → Download ZIP**), and copy its `gamdl` folder into Aurral's plugins folder, so you end up with `plugins/gamdl/manifest.json`. The **Install from link** box in **Settings → Plugins** shows where that folder is. On the community-scripts LXC, it's `/opt/aurral_data/plugins/`.
 
 </details>
 
@@ -147,7 +147,7 @@ For lossless problems, see the [lossless guide](docs/lossless.md#something-not-w
 
 ## Keeping it up to date
 
-- **The plugin:** open it in **Settings → Plugins** and press **Update**. If you copied the files yourself, replace the `gamdl` folder with the new one instead.
+- **The plugin:** when there's a new version, an **Update** button shows on the plugin in **Settings → Plugins**, and Aurral 3.3 and newer also lets you know in your inbox. If you copied the files yourself, replace the `gamdl` folder with the new one instead.
 - **gamdl:** on an LXC, run `PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx upgrade gamdl`. On Docker, build your image again.
 
 ## When your subscription ends

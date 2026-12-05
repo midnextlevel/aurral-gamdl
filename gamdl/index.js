@@ -353,16 +353,24 @@ function missingFfmpeg(error) {
 
 // ---------- ALAC to FLAC ----------
 
+// The first audio stream's codec, read from what ffmpeg prints about its input.
+// Only ffmpeg is needed: Aurral's Docker image (3.3.0 and newer) has no ffprobe.
+// With no output file, ffmpeg lists the input and then exits with an error.
+const AUDIO_STREAM = /Stream #\d+:\d+[^:]*: Audio: ([\w-]+)/;
+
 async function codecOf(file) {
-  const { code, lines } = await runCommand(
-    "ffprobe",
-    ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", file],
-    { timeoutMs: 60_000, what: "ffprobe" },
-  ).catch((error) => {
+  let codec = null;
+  const { lines } = await runCommand("ffmpeg", ["-nostdin", "-hide_banner", "-i", file], {
+    timeoutMs: 60_000,
+    what: "ffmpeg",
+    onLine: (line) => {
+      codec ??= AUDIO_STREAM.exec(line)?.[1] ?? null;
+    },
+  }).catch((error) => {
     throw missingFfmpeg(error);
   });
-  if (code !== 0) throw new Error(`ffprobe couldn't read ${path.basename(file)}: ${lines.at(-1) ?? `exit code ${code}`}`);
-  return lines.at(-1)?.trim() ?? "";
+  if (!codec) throw new Error(`ffmpeg couldn't read ${path.basename(file)}: ${lines.at(-1) ?? "no audio stream"}`);
+  return codec;
 }
 
 async function alacToFlac(file) {
@@ -587,11 +595,9 @@ export default {
     let lossless = "";
     if (mode.lossless) {
       const wrapperVersion = await checkWrapper(mode.wrapperUrl);
-      for (const tool of ["ffmpeg", "ffprobe"]) {
-        await runCommand(tool, ["-version"], { timeoutMs: 10_000 }).catch((error) => {
-          throw missingFfmpeg(error);
-        });
-      }
+      await runCommand("ffmpeg", ["-version"], { timeoutMs: 10_000 }).catch((error) => {
+        throw missingFfmpeg(error);
+      });
       lossless = ` Wrapper v2 ${wrapperVersion} is signed in, so downloads are lossless (${settings.hires === true ? "up to hi-res" : "up to 48 kHz"}) and saved as FLAC.`;
     }
 
