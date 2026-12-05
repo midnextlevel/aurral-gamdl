@@ -153,6 +153,7 @@ The plugin writes what it does to Aurral's log. Go to **Settings → Status → 
 | `Apple Music can't stream this release` | That version of the album is only sold on iTunes, or isn't available in your country. Aurral moves on to the next result by itself. If the message mentions the *storefront*, check that **Storefront** matches your account's country. |
 | `Apple Music search is busy` | Apple allows about 20 searches a minute. The plugin waits, and Aurral tries again later. Nothing to do. |
 | A song isn't found | It may not be on Apple Music in your country, or its title is very different there. Try **Manual Search** in Aurral. |
+| Explicit songs or albums aren't found | Press **Test**. If it says search only works through iTunes Search, Apple Music's catalog couldn't be reached, and iTunes Search leaves out explicit releases. The log says why, and the plugin tries the catalog again every 10 minutes. |
 | `need a Media User Token` when importing | It's a playlist in your library that you haven't shared. Add your Media User Token ([step 3](#step-3-connect-your-apple-music-account)), or share the playlist and paste its shared link. |
 | `Couldn't find the web player's script` (or `token`) | Apple changed its website, and the plugin needs an update. If gamdl is installed, the plugin reads playlists through gamdl in the meantime. |
 | `Couldn't read the playlist` | For a library playlist, check your token. For a shared one, check that the link opens in a browser. |

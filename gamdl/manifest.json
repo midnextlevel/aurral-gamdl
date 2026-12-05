@@ -1,13 +1,13 @@
 {
   "id": "gamdl",
   "name": "Apple Music (gamdl)",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "api": 1,
   "description": "Downloads songs and albums from Apple Music with gamdl using your own subscription (256 kbps AAC, or lossless as FLAC through Wrapper v2), and imports Apple Music playlists. Downloads need gamdl installed where Aurral runs; playlist import works without it.",
   "repository": "https://github.com/midnextlevel/aurral-gamdl",
   "uses": [
-    "itunes.apple.com (search)",
-    "music.apple.com and its API (playlist import), and through gamdl",
+    "music.apple.com and its catalog API (search, playlist import), and through gamdl",
+    "itunes.apple.com (backup search)",
     "Your Apple Music account and playlists",
     "Wrapper v2, when set"
   ],

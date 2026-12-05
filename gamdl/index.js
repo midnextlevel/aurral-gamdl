@@ -1,6 +1,7 @@
 // Aurral plugin: Apple Music downloads through gamdl (https://github.com/glomatico/gamdl).
-// Search uses Apple's public iTunes Search API. Downloads run `gamdl rip` into the
-// empty staging folder Aurral hands us, and Aurral checks and files the result.
+// Search uses Apple Music's catalog API, with Apple's public iTunes Search API as
+// a fallback. Downloads run `gamdl rip` into the empty staging folder Aurral
+// hands us, and Aurral checks and files the result.
 //
 // Two modes:
 // - Token or cookies: 256 kbps AAC (.m4a).
@@ -150,9 +151,9 @@ const sameArtist = (a, b) => {
 const isClose = (results, artist, title) =>
   results.some((result) => sameArtist(result.artist, artist) && similarity(result.title, title) >= CLOSE_TITLE);
 
-function mergeResults(first, second) {
-  const seen = new Set(first.map((result) => result.id));
-  return [...first, ...second.filter((result) => !seen.has(result.id))].slice(0, 50);
+function mergeResults(first, second, idOf = (result) => result.id) {
+  const seen = new Set(first.map(idOf));
+  return [...first, ...second.filter((result) => !seen.has(idOf(result)))].slice(0, 50);
 }
 
 // ---------- iTunes search ----------
@@ -210,6 +211,116 @@ async function streamableAlbums(results, storefront) {
   if (dropped.length)
     console.log(`Skipping ${dropped.length} album(s) Apple Music can't stream: ${dropped.map((r) => `"${r.title}" (${r.id})`).join(", ")}`);
   return kept;
+}
+
+// ---------- Apple Music catalog search ----------
+// Since September 2025, iTunes Search silently leaves out explicit songs and
+// albums, even with explicit=Yes (Apple developer forums, thread 802700). So an
+// album with explicit tracks wasn't found, and its explicit songs weren't
+// either. Apple Music's own catalog API, which its website uses, isn't
+// affected, so searches go there first, with the web player's public token
+// (see playlist import). iTunes Search stays as the fallback: after a catalog
+// failure it's used for a while before the catalog is tried again.
+
+const CATALOG_SEARCH_LIMIT = 25;
+const CATALOG_GAP_MS = 500;
+const MAX_CATALOG_WAIT_MS = 30_000;
+const CATALOG_DEADLINE_MS = 15_000;
+const CATALOG_RETRY_MS = 10 * 60_000;
+let nextCatalogAt = 0;
+let catalogDownUntil = 0;
+let catalogDownReason = "";
+
+const explicitness = (rating) => (rating === "explicit" ? "explicit" : rating === "clean" ? "cleaned" : "notExplicit");
+
+// Catalog answers in the shape iTunes Search uses, so the rest is shared.
+// Only items with playParams play in Apple Music; the rest are iTunes
+// purchase-only editions.
+function fromCatalog(item) {
+  const attributes = item?.attributes ?? {};
+  if (typeof item?.id !== "string" || !/^\d+$/.test(item.id)) return null;
+  if (item.type === "songs")
+    return {
+      wrapperType: "track",
+      kind: "song",
+      trackId: item.id,
+      trackName: attributes.name,
+      artistName: attributes.artistName,
+      collectionName: attributes.albumName,
+      trackTimeMillis: attributes.durationInMillis,
+      trackExplicitness: explicitness(attributes.contentRating),
+      isStreamable: Boolean(attributes.playParams),
+    };
+  if (item.type === "albums")
+    return {
+      wrapperType: "collection",
+      collectionType: attributes.isCompilation ? "Compilation" : "Album",
+      collectionId: item.id,
+      collectionName: attributes.name,
+      artistName: attributes.artistName,
+      trackCount: attributes.trackCount,
+      releaseDate: attributes.releaseDate,
+      collectionExplicitness: explicitness(attributes.contentRating),
+      isStreamable: Boolean(attributes.playParams),
+    };
+  return null;
+}
+
+// Too many searches queued at once: a busy source, not a broken catalog.
+class SearchBusy extends Error {}
+
+async function catalogSearch(term, entity, storefront, dataFolder) {
+  const wait = nextCatalogAt - Date.now();
+  if (wait > MAX_CATALOG_WAIT_MS) throw new SearchBusy("Apple Music search is busy. Try again shortly.");
+  nextCatalogAt = Math.max(Date.now(), nextCatalogAt) + CATALOG_GAP_MS;
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  const type = entity === "album" ? "albums" : "songs";
+  const session = {
+    auth: {},
+    dataFolder,
+    deadline: Date.now() + CATALOG_DEADLINE_MS,
+    developerToken: await webTokenOf(dataFolder),
+  };
+  const body = await appleApi(session, `/v1/catalog/${storefront}/search`, {
+    term,
+    types: type,
+    limit: String(CATALOG_SEARCH_LIMIT),
+  });
+  // Apple leaves a type out of "results" when nothing matched.
+  const data = body.results?.[type]?.data ?? [];
+  if (!Array.isArray(data)) throw new Error("Apple Music's search answer had no result list");
+  return data.map(fromCatalog).filter(Boolean);
+}
+
+// One search: Apple Music's catalog, or iTunes Search while the catalog fails.
+async function appleSearch({ term, entity, storefront, dataFolder, retryCatalog = false }) {
+  if (retryCatalog || Date.now() >= catalogDownUntil) {
+    try {
+      const items = await catalogSearch(term, entity, storefront, dataFolder);
+      catalogDownUntil = 0;
+      console.log(`Apple Music search for "${term}" (${entity}s): ${items.length} result(s)`);
+      return { items, catalog: true };
+    } catch (error) {
+      if (error instanceof SearchBusy) throw error;
+      catalogDownUntil = Date.now() + CATALOG_RETRY_MS;
+      catalogDownReason = error.message;
+      console.log(
+        `Apple Music's catalog search failed (${error.message}). Using iTunes Search for the next 10 minutes, which leaves out explicit songs and albums.`,
+      );
+    }
+  }
+  const items = await itunesSearch({ term, entity, country: storefront });
+  console.log(`iTunes search for "${term}" (${entity}s): ${items.length} result(s)`);
+  return { items, catalog: false, reason: catalogDownReason };
+}
+
+// Catalog albums say themselves whether they stream; drop the ones that don't.
+// (iTunes results carry no flag, so this keeps them all.)
+function streamableCatalogAlbums(pairs) {
+  const dropped = pairs.filter(({ item }) => item.isStreamable === false).map(({ result }) => result);
+  if (dropped.length)
+    console.log(`Skipping ${dropped.length} album(s) Apple Music can't stream: ${dropped.map((r) => `"${r.title}" (${r.id})`).join(", ")}`);
+  return pairs.filter(({ item }) => item.isStreamable !== false).map(({ result }) => result);
 }
 
 // Clean versions last, so the original is tried first when both match.
@@ -902,10 +1013,13 @@ export default {
       lossless = ` Wrapper v2 ${wrapperVersion} is signed in, so downloads are lossless (${settings.hires === true ? "up to hi-res" : "up to 48 kHz"}) and saved as FLAC.`;
     }
 
-    const results = await itunesSearch({ term: "piano", entity: "song", country: storefront, limit: "1" });
-    if (!results.length) throw new Error(`Apple Music search found nothing in the ${storefront.toUpperCase()} storefront`);
+    const search = await appleSearch({ term: "piano", entity: "song", storefront, dataFolder, retryCatalog: true });
+    if (!search.items.length) throw new Error(`Apple Music search found nothing in the ${storefront.toUpperCase()} storefront`);
+    const how = search.catalog
+      ? ""
+      : `, but only through iTunes Search, which leaves out explicit songs and albums (Apple Music's catalog search failed: ${search.reason})`;
     return {
-      message: `gamdl ${version} is ready and Apple Music search works (${storefront.toUpperCase()}).${lossless || " Your sign-in is checked on the first download."}`,
+      message: `gamdl ${version} is ready and Apple Music search works (${storefront.toUpperCase()})${how}.${lossless || " Your sign-in is checked on the first download."}`,
     };
   },
 
@@ -918,7 +1032,7 @@ export default {
       if (!term) return [];
       const storefront = storefrontOf(settings);
       const songs = async (term) =>
-        cleanLast(await itunesSearch({ term, entity: "song", country: storefront }), "trackExplicitness")
+        cleanLast((await appleSearch({ term, entity: "song", storefront, dataFolder })).items, "trackExplicitness")
           .map((item) => trackResult(item, storefront, mode))
           .filter(Boolean);
       const results = await songs(term);
@@ -941,16 +1055,24 @@ export default {
       const term = searchTerm(album.artist, album.title);
       if (!term) return [];
       const storefront = storefrontOf(settings);
-      const albums = async (term) =>
-        cleanLast(await itunesSearch({ term, entity: "album", country: storefront }), "collectionExplicitness")
-          .map((item) => albumResult(item, storefront, mode))
-          .filter(Boolean);
-      const results = await albums(term);
+      // Catalog results say whether an album streams; iTunes results need a
+      // lookup. Closeness is judged before either check, as before.
+      let usedItunes = false;
+      const albums = async (term) => {
+        const { items, catalog } = await appleSearch({ term, entity: "album", storefront, dataFolder });
+        if (!catalog) usedItunes = true;
+        return cleanLast(items, "collectionExplicitness")
+          .map((item) => ({ item, result: albumResult(item, storefront, mode) }))
+          .filter(({ result }) => result);
+      };
+      const pairs = await albums(term);
       const fallback = searchTerm(album.artist);
-      if (!fallback || fallback === term || isClose(results, album.artist, album.title))
-        return streamableAlbums(results, storefront);
-      console.log(`No album close to "${album.title}"; listing albums by "${fallback}"`);
-      return streamableAlbums(mergeResults(results, await albums(fallback)), storefront);
+      const close =
+        !fallback || fallback === term || isClose(pairs.map(({ result }) => result), album.artist, album.title);
+      if (!close) console.log(`No album close to "${album.title}"; listing albums by "${fallback}"`);
+      const all = close ? pairs : mergeResults(pairs, await albums(fallback), ({ result }) => result.id);
+      const found = streamableCatalogAlbums(all);
+      return usedItunes ? streamableAlbums(found, storefront) : found;
     },
 
     async downloadAlbum({ settings, dataFolder, result, directory }) {
