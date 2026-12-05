@@ -4,10 +4,14 @@ The details behind the plugin, for the curious. You don't need any of this to us
 
 ## Searching
 
-- Searches go to Apple's public **iTunes Search API**, in the country set in **Storefront**, so results match what your account can play.
-- Apple allows about 20 searches a minute. The plugin spaces searches about 3 seconds apart, and pauses for a minute if Apple says it's searching too fast. Aurral retries anything that couldn't be searched.
+- Searches go to **Apple Music's catalog**, the same search the Apple Music website uses, in the country set in **Storefront**, so results match what your account can play. It uses the web player's public token, the same one playlist import uses (see [Playlist import](#playlist-import)).
+- **Why not iTunes Search?** Since September 2025, Apple's public iTunes Search API silently leaves out explicit songs and albums, even when asked for them ([Apple developer forums](https://developer.apple.com/forums/thread/802700)). Albums with explicit tracks weren't found, and neither were their explicit songs.
+- **iTunes Search as a backup.** If the catalog can't be reached, the plugin uses iTunes Search for the next 10 minutes and says so in the log, then tries the catalog again. Test also tells you when search is running on iTunes Search. iTunes Search allows about 20 searches a minute, so the plugin spaces those searches about 3 seconds apart, and pauses for a minute if Apple says it's searching too fast. Aurral retries anything that couldn't be searched.
+- **Compilations** (soundtracks, for example) are albums too, so they're kept. A search for one artist's album also lists unrelated compilations, though, and Aurral only tries the first few results, so compilations whose title doesn't match the wanted album are listed last.
+- **Time limits.** Aurral stops a search after a minute, so each search call budgets its steps: up to 10 seconds to read the web player's token (only when there's no saved one), up to 10 seconds waiting for a turn, and 10 seconds for the request itself, leaving time for the iTunes fallback. The second search for typos only runs with time to spare, and if it fails, the first results still count.
+- Every search writes a line to the log with what it searched for and how many results came back.
 - **Typos in Apple's catalog.** Sometimes Apple's title is spelled differently from everyone else's (for example "Fraily" for "Frailty"). When nothing in the results comes close to the title you asked for, the plugin searches again by artist and album (for songs) or by artist (for albums), and Aurral's own matching picks the right one.
-- **Editions Apple Music can't stream.** Some albums in the iTunes catalog are for sale only and can't be streamed. Album search checks every result with one extra lookup, and leaves out albums whose tracks can't be streamed, so gamdl isn't asked for an album it would skip track by track. If that check fails, the results are returned unfiltered.
+- **Editions Apple Music can't stream.** Some albums are for sale on iTunes only and can't be streamed. The catalog marks which albums and songs play in Apple Music, and the plugin leaves out the rest, so gamdl isn't asked for an album it would skip track by track. With iTunes Search, album results carry no such mark, so one extra lookup checks their tracks instead; if that lookup fails, the results are returned unfiltered.
 
 ## Downloading
 
