@@ -7,7 +7,7 @@ This plugin connects Aurral to [gamdl](https://github.com/glomatico/gamdl), a fr
 ## What you get
 
 - **Songs and albums from Apple Music**, in the same quality the Apple Music app streams.
-- **Your Apple Music playlists in Aurral.** Paste a playlist link and Aurral brings in every song. It can keep the playlist in sync as you add songs.
+- **Your Apple Music playlists in Aurral.** Paste a playlist link and Aurral brings in every song. It can keep the playlist in sync as you add songs. This part works even without gamdl.
 - **Lyrics that scroll with the song.** When Apple has timed lyrics, they're saved inside each song, and music apps that support synced lyrics show them line by line.
 - **Better copies of low-quality songs.** Aurral can swap 128 kbps songs, like ones from YouTube, for the Apple Music version.
 - **Lossless (optional).** With some extra setup you can get CD quality or better, saved as FLAC. See the [lossless guide](docs/lossless.md).
@@ -15,8 +15,10 @@ This plugin connects Aurral to [gamdl](https://github.com/glomatico/gamdl), a fr
 ## What you need
 
 - Aurral 3.0 or newer (tested on 3.2.0)
-- An active Apple Music subscription
+- An active Apple Music subscription, for downloads
 - A few minutes on the command line of the machine where Aurral runs, to install gamdl once
+
+Only downloads need gamdl. If you just want your playlists, see [Only want playlist sync?](#only-want-playlist-sync)
 
 ## Disclaimer
 
@@ -25,8 +27,19 @@ Please read this before you use the plugin.
 - **This is an unofficial personal project.** It isn't made, endorsed or supported by Apple, the gamdl or Wrapper v2 projects, or Aurral.
 - **Use it only with your own subscription, for your own listening.** Don't share or redistribute the music you download.
 - **It may break Apple's terms and the law where you live.** Apple's Media Services Terms forbid getting around the security technology that protects its music, and that's what gamdl and Wrapper v2 do. Copyright laws are different in every country, and Apple may suspend accounts that use tools like these. Check what applies to you. You use this plugin at your own risk, and you're responsible for how you use it.
-- **No Apple software is included.** This repository has no Apple apps or APKs, keys, account data or decryption code, and doesn't link to any. It runs gamdl, which you install yourself, and uses Apple's public iTunes search.
+- **No Apple software is included.** This repository has no Apple apps or APKs, keys, account data or decryption code, and doesn't link to any. It runs gamdl, which you install yourself, uses Apple's public iTunes search, and reads playlists the same way the Apple Music website does.
 - **No warranty.** The plugin is provided as is. See [LICENSE](LICENSE).
+
+## Only want playlist sync?
+
+If you only want your Apple Music playlists in Aurral, and the songs can come from your other download sources (like yt-dlp or Soulseek), you can skip gamdl entirely:
+
+1. Add the plugin to Aurral, as in [step 2](#step-2-add-the-plugin-to-aurral) below.
+2. On the plugin's page, under **Adds**, turn off **Tracks and albums**, and leave **Apple Music** on.
+3. Turn the plugin on and press **Test**. It should say the plugin only imports Apple Music playlists.
+4. [Import your playlists](#import-an-apple-music-playlist).
+
+Apple's playlists and ones you've shared need no sign-in at all. For playlists in your library that you haven't shared, also add your Media User Token ([step 3](#step-3-connect-your-apple-music-account)).
 
 ## Setup
 
@@ -118,7 +131,7 @@ You're done. Request a song or album in Aurral, and it can now come from Apple M
 1. In Aurral, open **Import playlist** and choose **Apple Music**.
 2. Paste the playlist's link:
    - **Apple's playlists, or yours that you've shared:** in Apple Music, open the playlist, tap **•••**, then **Share Playlist → Copy Link**.
-   - **A playlist in your library that you haven't shared:** on <https://music.apple.com>, open it under **Library → Playlists**, and copy the address from the browser's address bar.
+   - **A playlist in your library that you haven't shared:** on <https://music.apple.com>, open it under **Library → Playlists**, and copy the address from the browser's address bar. This kind needs your Media User Token ([step 3](#step-3-connect-your-apple-music-account)).
 3. To have Aurral pick up songs you add to the playlist later, turn on sync.
 
 Aurral then gets the songs through all your download sources in order, so they don't all have to come from Apple Music. Music videos are skipped, and up to 5,000 songs are brought in from one playlist.
@@ -135,12 +148,13 @@ The plugin writes what it does to Aurral's log. Go to **Settings → Status → 
 
 | What you see | What to do |
 | --- | --- |
-| `Can't run "gamdl"` | Aurral can't find gamdl. On the Aurral machine, run `which gamdl`, and paste what it prints into the plugin's **gamdl command** setting. |
+| `Can't run "gamdl"` or `Can't find "gamdl"` | Aurral can't find gamdl. On the Aurral machine, run `which gamdl`, and paste what it prints into the plugin's **gamdl command** setting. If you only import playlists, turn off **Tracks and albums** on the plugin's page instead. |
 | `Authentication failed` | Your token expired, or your subscription isn't active. Copy a new Media User Token ([step 3](#step-3-connect-your-apple-music-account)). |
 | `Apple Music can't stream this release` | That version of the album is only sold on iTunes, or isn't available in your country. Aurral moves on to the next result by itself. If the message mentions the *storefront*, check that **Storefront** matches your account's country. |
 | `Apple Music search is busy` | Apple allows about 20 searches a minute. The plugin waits, and Aurral tries again later. Nothing to do. |
 | A song isn't found | It may not be on Apple Music in your country, or its title is very different there. Try **Manual Search** in Aurral. |
-| `can't load gamdl` when importing a playlist | Set **gamdl command** to what `which gamdl` prints. |
+| `need a Media User Token` when importing | It's a playlist in your library that you haven't shared. Add your Media User Token ([step 3](#step-3-connect-your-apple-music-account)), or share the playlist and paste its shared link. |
+| `Couldn't find the web player's script` (or `token`) | Apple changed its website, and the plugin needs an update. If gamdl is installed, the plugin reads playlists through gamdl in the meantime. |
 | `Couldn't read the playlist` | For a library playlist, check your token. For a shared one, check that the link opens in a browser. |
 
 For lossless problems, see the [lossless guide](docs/lossless.md#something-not-working).

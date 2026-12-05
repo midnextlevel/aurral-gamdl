@@ -42,28 +42,31 @@ Aurral keeps embedded lyrics and serves timed ones as synced lyrics through its 
 
 ## Playlist import
 
-Reading a playlist from Apple Music needs gamdl's own code, so the plugin uses a small Python helper, `gamdl/playlist.py`, next to `index.js`. It runs with the same Python that gamdl is installed in, which the plugin finds from the **gamdl command** setting.
+The plugin reads playlists straight from Apple Music's API (`amp-api.music.apple.com`), the same way the Apple Music website and gamdl do. That's why importing works without gamdl.
 
-- Public playlist links (Apple's, and the ones you've shared) work without signing in.
-- Library playlists (`music.apple.com/library/playlist/…`) need your token, cookies or Wrapper v2.
-- Music videos are skipped, and up to 5,000 songs are read from one playlist.
+- **The web player's token.** Apple's API needs the public token that every visitor's browser gets. The plugin reads it from music.apple.com's own script, keeps it in the plugin's data folder (`apple-web-token.json`), and reads a new one a day before it expires, or as soon as Apple stops accepting it.
+- **Public playlists.** Apple's playlists and shared ones (`music.apple.com/…/playlist/…/pl.…`) are public, so no sign-in is sent for them. An expired token or a busy Wrapper v2 can't get in the way.
+- **Library playlists** (`music.apple.com/library/playlist/p.…`) need your Media User Token, the `media-user-token` cookie in your cookies file, or Wrapper v2, which lends the plugin its tokens.
+- **Your token only goes to Apple.** It's sent only to Apple's API, and next-page links are only followed when they point there.
+- Tracks are read 100 at a time, in order. Music videos are skipped, and up to 5,000 songs are read from one playlist.
+- **gamdl as a backup.** If gamdl is installed and reading the website or the API fails in an unexpected way, the plugin asks gamdl instead, through a small Python helper (`gamdl/playlist.py`) that runs with gamdl's own Python. A clear answer from Apple, like "no such playlist" or a refused sign-in, isn't retried.
 - Aurral downloads the songs through all your sources in order, and, with sync on, reads the playlist again on its own schedule.
 
 ## Settings
 
 | Setting | What it's for |
 | --- | --- |
-| **Media User Token** | Your `media-user-token` from music.apple.com, for 256 kbps AAC. Not needed with Wrapper v2. |
+| **Media User Token** | Your `media-user-token` from music.apple.com, for 256 kbps AAC downloads and for importing playlists in your library that you haven't shared. Not needed with Wrapper v2. |
 | **Cookies file** | A Netscape `cookies.txt` from music.apple.com, used when there's no token or Wrapper. Defaults to `cookies.txt` in the plugin's data folder. |
 | **Wrapper v2 URL** | For lossless, like `http://192.168.1.20:8080`. When it's set, the token and cookies aren't used. See the [lossless guide](lossless.md). |
 | **Allow hi-res lossless** | With Wrapper v2: up to 24-bit/192 kHz when Apple has it, at several times the file size. Off keeps lossless at up to 48 kHz. |
 | **Storefront** | The two-letter country of your Apple Music account, like `us` or `ph`. Defaults to `us`. |
-| **gamdl command** | gamdl's full path, if Aurral can't find it on its own, like `/root/.local/bin/gamdl`. Defaults to `gamdl`. |
+| **gamdl command** | gamdl's full path, if Aurral can't find it on its own, like `/root/.local/bin/gamdl`. Defaults to `gamdl`. Only downloads need gamdl. |
 
 ## Versions
 
 - Aurral 3.0 or newer. Plugins are still in beta in Aurral; this plugin is tested on 3.2.0.
-- gamdl 4.0 or newer, tested with 4.1.1.
+- For downloads: gamdl 4.0 or newer, tested with 4.1.1. Playlist import doesn't need it.
 - For lossless: Wrapper v2 1.0.0 exactly, and ffmpeg on the Aurral machine.
 
 ## Logs

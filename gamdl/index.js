@@ -7,10 +7,12 @@
 // - Wrapper v2: lossless ALAC, repackaged as FLAC because Aurral only rates
 //   lossless audio when it is FLAC. The conversion is lossless and keeps tags
 //   and cover art.
+//
+// Playlist import reads Apple Music's API directly and works without gamdl.
 
 import { spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
-import { access, chmod, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -505,12 +507,57 @@ async function checkWrapper(base) {
 }
 
 // ---------- playlist import ----------
+//
+// Playlists are read straight from Apple Music's API, the way Apple's website
+// and gamdl read them, so importing works without gamdl. The API wants the web
+// player's public token, which the plugin reads from the website's own script
+// and keeps until it expires. Only library playlists need the user's
+// media-user-token: from the setting, the cookies file, or Wrapper v2.
+//
+// If reading the website or the API fails in an unexpected way and gamdl is
+// installed, the plugin asks gamdl's own code instead (playlist.py).
 
+const APPLE_MUSIC_WEB = "https://music.apple.com";
+const APPLE_MUSIC_API = "https://amp-api.music.apple.com";
+// gamdl's patterns for the web player's script and the token inside it.
+const WEB_SCRIPT = /\/((?:assets\/)?index[~-][^/"\s]+\.js)/;
+const WEB_TOKEN = /"(eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"/;
+const WEB_TOKEN_FILE = "apple-web-token.json";
+const WEB_TOKEN_MARGIN_MS = 24 * 3600_000;
+// gamdl's link pattern, for playlists only.
+const PLAYLIST_URL = new RegExp(
+  String.raw`^https://(?:classical\.)?music\.apple\.com(?:` +
+    String.raw`/(?<storefront>[a-z]{2})/playlist(?:/[^\s/?#]+)?/(?<id>pl\.[0-9a-z]{32}|pl\.u-[a-zA-Z0-9]+)` +
+    String.raw`|(?:/[a-z]{2})?/library/playlist/(?<libraryId>[pli]\.[a-zA-Z0-9]+)` +
+    String.raw`)/?(?:\?[^#]*)?(?:#.*)?$`,
+);
+const MAX_TRACKS = 5000;
+const TRACKS_PAGE = 100;
+// Aurral gives an import 2 minutes; leave room to answer.
+const IMPORT_BUDGET_MS = 105_000;
 const PLAYLIST_HELPER = fileURLToPath(new URL("./playlist.py", import.meta.url));
-const PLAYLIST_LINK = /^https:\/\/music\.apple\.com\/(?:[a-z]{2}\/playlist\/|(?:[a-z]{2}\/)?library\/playlist\/)/;
+
+// A definite answer from Apple Music, like "no such playlist" or a refused
+// sign-in. Asking gamdl would get the same answer, so these aren't retried.
+class AppleMusicAnswer extends Error {}
+
+function playlistLink(url) {
+  const match = PLAYLIST_URL.exec(url);
+  if (!match) return null;
+  const { storefront, id, libraryId } = match.groups;
+  return libraryId ? { library: true, id: libraryId } : { library: false, id, storefront };
+}
+
+async function gamdlInstalled(settings) {
+  const command = commandOf(settings);
+  if (!command.includes("/")) return onPath(command);
+  return access(command, fsConstants.X_OK).then(
+    () => command,
+    () => null,
+  );
+}
 
 async function onPath(command) {
-  if (command.includes("/")) return command;
   for (const folder of String(process.env.PATH ?? "").split(":").filter(Boolean)) {
     const file = path.join(folder, command);
     try {
@@ -521,11 +568,219 @@ async function onPath(command) {
   return null;
 }
 
+// ----- the web player's token -----
+
+let webToken = null; // { value, expiresAt }
+
+function tokenExpiry(token) {
+  try {
+    const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
+    return typeof payload.exp === "number" ? payload.exp * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+const usable = (entry) => Boolean(entry && entry.expiresAt - Date.now() > WEB_TOKEN_MARGIN_MS);
+
+async function webText(url) {
+  let response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+  } catch (error) {
+    throw new Error(`Can't reach ${new URL(url).host}: ${error.cause?.code ?? error.message}`);
+  }
+  if (!response.ok) throw new Error(`${new URL(url).host} answered HTTP ${response.status}`);
+  return response.text();
+}
+
+async function discoverWebToken() {
+  const home = await webText(APPLE_MUSIC_WEB);
+  const script = WEB_SCRIPT.exec(home)?.[1];
+  if (!script) throw new Error("Couldn't find the web player's script on music.apple.com");
+  const token = WEB_TOKEN.exec(await webText(new URL(script, `${APPLE_MUSIC_WEB}/`).href))?.[1];
+  if (!token) throw new Error("Couldn't find the web player's token on music.apple.com");
+  return token;
+}
+
+// The token is public (every visitor's browser gets it), so it's kept in the
+// plugin's data folder and reused until a day before it expires.
+async function webTokenOf(dataFolder, { renew = false } = {}) {
+  const file = path.join(dataFolder, WEB_TOKEN_FILE);
+  if (!renew) {
+    if (usable(webToken)) return webToken.value;
+    const saved = await readFile(file, "utf8").then(JSON.parse, () => null);
+    const entry = typeof saved?.value === "string" ? { value: saved.value, expiresAt: tokenExpiry(saved.value) } : null;
+    if (usable(entry)) {
+      webToken = entry;
+      return entry.value;
+    }
+  }
+  const value = await discoverWebToken();
+  // A token without an expiry date is used for a day, then read again.
+  webToken = { value, expiresAt: tokenExpiry(value) || Date.now() + 2 * WEB_TOKEN_MARGIN_MS };
+  await mkdir(dataFolder, { recursive: true })
+    .then(() => writeFile(file, JSON.stringify({ value }), { mode: 0o600 }))
+    .catch((error) => console.log(`Couldn't save Apple Music's web token: ${error.message}`));
+  return value;
+}
+
+// ----- sign-in -----
+
+// The media-user-token cookie from a Netscape cookies.txt, if there is one.
+async function cookieToken(file) {
+  const content = await readFile(file, "utf8").catch(() => null);
+  for (const raw of content?.split(/\r?\n/) ?? []) {
+    const line = raw.startsWith("#HttpOnly_") ? raw.slice("#HttpOnly_".length) : raw;
+    if (!line || line.startsWith("#")) continue;
+    const [domain, , , , , name, value] = line.split("\t");
+    if (name === "media-user-token" && domain?.replace(/^\./, "").toLowerCase() === "music.apple.com" && value?.trim())
+      return value.trim();
+  }
+  return null;
+}
+
+async function importAuth(mode) {
+  if (mode.wrapperUrl) {
+    const credentials = await wrapperJson(`${mode.wrapperUrl}/session/credentials`, { timeoutMs: 15_000 }).catch(
+      (error) => {
+        throw new AppleMusicAnswer(`${error.message}. Is Wrapper v2 running and signed in?`);
+      },
+    );
+    const { dev_token: developerToken, music_user_token: mediaUserToken } = credentials ?? {};
+    if (typeof developerToken !== "string" || !developerToken || typeof mediaUserToken !== "string" || !mediaUserToken)
+      throw new AppleMusicAnswer("Wrapper v2 isn't signed in. Sign in once from a shell, see the lossless guide.");
+    return { developerToken, mediaUserToken };
+  }
+  if (mode.env.GAMDL_RIP_MEDIA_USER_TOKEN) return { mediaUserToken: mode.env.GAMDL_RIP_MEDIA_USER_TOKEN };
+  const fromCookies = mode.cookies ? await cookieToken(mode.cookies) : null;
+  return fromCookies ? { mediaUserToken: fromCookies } : {};
+}
+
+// ----- Apple Music's API -----
+
+async function appleApi(session, where, params = {}, { notFound, emptyIfMissing = false } = {}) {
+  const url = new URL(where, `${APPLE_MUSIC_API}/`);
+  // Next-page links come from Apple; the tokens only ever go to Apple's API.
+  if (url.origin !== APPLE_MUSIC_API) throw new Error("Apple Music's answer pointed to another site");
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  for (let attempt = 1; ; attempt++) {
+    const left = session.deadline - Date.now();
+    if (left <= 0) throw new AppleMusicAnswer("Reading the playlist took too long. Try again later.");
+    const headers = { authorization: `Bearer ${session.developerToken}`, origin: APPLE_MUSIC_WEB };
+    if (session.auth.mediaUserToken) headers.cookie = `media-user-token=${session.auth.mediaUserToken}`;
+    let response;
+    try {
+      response = await fetch(url, { headers, signal: AbortSignal.timeout(Math.min(20_000, left)) });
+    } catch (error) {
+      throw new Error(`Can't reach Apple Music: ${error.cause?.code ?? error.message}`);
+    }
+    const { status } = response;
+    if (status === 401 && !session.auth.developerToken && !session.renewed) {
+      // Apple may have replaced the saved web token. Read a new one, once.
+      session.renewed = true;
+      session.developerToken = await webTokenOf(session.dataFolder, { renew: true });
+      continue;
+    }
+    if ((status === 429 || status >= 500) && attempt < 3) {
+      const seconds = Number(response.headers.get("retry-after"));
+      const waitMs = Math.min(20, Number.isFinite(seconds) && seconds > 0 ? seconds : 2 * attempt) * 1000;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(waitMs, Math.max(0, left - 1000))));
+      continue;
+    }
+    if (status === 404) {
+      if (emptyIfMissing) return null;
+      throw new AppleMusicAnswer(notFound ?? "Apple Music found nothing at that link");
+    }
+    if ((status === 401 || status === 403) && session.auth.mediaUserToken)
+      throw new AppleMusicAnswer(
+        session.auth.developerToken
+          ? "Apple Music refused Wrapper v2's sign-in. Sign in to Wrapper v2 again."
+          : "Apple Music refused your sign-in. Copy a new Media User Token from music.apple.com.",
+      );
+    if (status === 429) throw new AppleMusicAnswer("Apple Music is limiting requests. Try again in a few minutes.");
+    if (!response.ok) throw new Error(`Apple Music answered HTTP ${status}`);
+    const body = await response.json().catch(() => null);
+    if (!body || typeof body !== "object" || body.errors) throw new Error("Apple Music sent an answer the plugin couldn't read");
+    return body;
+  }
+}
+
+const clean = (value, limit = 500) => (typeof value === "string" && value.trim() ? value.trim().slice(0, limit) : null);
+
+// Playlists can hold music videos too; Aurral imports songs.
+function playlistTrack(item) {
+  if (item?.type !== "songs" && item?.type !== "library-songs") return null;
+  const attributes = item.attributes ?? {};
+  const artist = clean(attributes.artistName);
+  const title = clean(attributes.name);
+  if (!artist || !title) return null;
+  const duration = attributes.durationInMillis;
+  return {
+    artist,
+    title,
+    album: clean(attributes.albumName),
+    durationMs: Number.isInteger(duration) && duration >= 0 ? duration : null,
+  };
+}
+
+function playlistArtwork(attributes) {
+  const url = attributes.artwork?.url;
+  if (typeof url !== "string" || !url.startsWith("https://")) return null;
+  return url.replaceAll("{w}", "600").replaceAll("{h}", "600").replaceAll("{c}", "bb").replaceAll("{f}", "jpg");
+}
+
+async function readPlaylist(link, mode, dataFolder, deadline) {
+  // Catalog playlists (Apple's, and shared ones) are public: no sign-in is
+  // sent, so an expired token or a busy Wrapper v2 can't get in the way.
+  const auth = link.library ? await importAuth(mode) : {};
+  if (link.library && !auth.mediaUserToken)
+    throw new AppleMusicAnswer(
+      "Playlists in your library that you haven't shared need a Media User Token, a cookies file or Wrapper v2. Shared playlist links work without one.",
+    );
+  const session = { auth, dataFolder, deadline, developerToken: auth.developerToken ?? (await webTokenOf(dataFolder)) };
+  // A catalog link names its storefront; a library playlist is the account's.
+  const base = link.library
+    ? `/v1/me/library/playlists/${link.id}`
+    : `/v1/catalog/${link.storefront}/playlists/${link.id}`;
+  const head = await appleApi(
+    session,
+    base,
+    link.library
+      ? { include: "tracks", "limit[tracks]": "1", extend: "extendedAssetUrls" }
+      : { "limit[tracks]": "1", extend: "extendedAssetUrls" },
+    {
+      notFound: link.library
+        ? "That playlist isn't in your library. Check that the token or cookies belong to the account that has it."
+        : `Apple Music has no playlist at that link in the ${link.storefront.toUpperCase()} storefront. Check that it opens in a browser.`,
+    },
+  );
+  const attributes = (Array.isArray(head.data) && head.data[0]?.attributes) || {};
+  const tracks = [];
+  const seen = new Set();
+  // Apple answers 404 for the tracks of an empty playlist.
+  let page = await appleApi(session, `${base}/tracks`, { limit: String(TRACKS_PAGE) }, { emptyIfMissing: true });
+  while (page) {
+    if (!Array.isArray(page.data)) throw new Error("Apple Music's answer had no track list");
+    for (const item of page.data) {
+      const track = playlistTrack(item);
+      if (track) tracks.push(track);
+      if (tracks.length >= MAX_TRACKS) break;
+    }
+    if (tracks.length >= MAX_TRACKS || page.next == null) break;
+    if (typeof page.next !== "string" || !page.next || seen.has(page.next))
+      throw new Error("Apple Music's answer had a broken next-page link");
+    seen.add(page.next);
+    page = await appleApi(session, page.next);
+  }
+  return { name: clean(attributes.name, 200) ?? "Apple Music playlist", artworkUrl: playlistArtwork(attributes), tracks };
+}
+
+// ----- gamdl's own code, as a fallback -----
+
 // The Python that runs gamdl, read from the gamdl script's first lines, so the
 // helper can import gamdl from pipx's or a venv's own environment.
-async function gamdlPython(settings) {
-  const script = await onPath(commandOf(settings));
-  if (!script) throw missingGamdl(Object.assign(new Error(""), { missing: true }), settings);
+async function gamdlPython(script) {
   const head = (await readFile(script)).subarray(0, 4096).toString("utf8");
   // pip writes this two-line launcher when the interpreter path is very long.
   const launcher = head.match(/^'''exec' (['"]?)(\S+?)\1 "\$0" "\$@"/m);
@@ -545,14 +800,11 @@ async function helperEnv(mode) {
   return cookies ? { GAMDL_COOKIES_PATH: mode.cookies } : {};
 }
 
-async function importPlaylist({ settings, dataFolder, url }) {
-  const link = String(url ?? "").trim();
-  if (!PLAYLIST_LINK.test(link))
-    throw new Error("Paste an Apple Music playlist link, like https://music.apple.com/ph/playlist/…/pl.u-…");
-  const python = await gamdlPython(settings);
+async function readWithGamdl({ script, mode, link, deadline }) {
+  const python = await gamdlPython(script);
   const { code, lines, stdout } = await runCommand(python, ["-I", PLAYLIST_HELPER, link], {
-    env: await helperEnv(modeOf(settings, dataFolder)),
-    timeoutMs: 100_000,
+    env: await helperEnv(mode),
+    timeoutMs: Math.max(15_000, deadline - Date.now()),
     what: "Reading the playlist",
     keepStdout: true,
     onLine: (line) => console.log(line),
@@ -564,13 +816,61 @@ async function importPlaylist({ settings, dataFolder, url }) {
   if (code !== 0) {
     if (/No module named '?gamdl/.test(lines.join(" ")))
       throw new Error(`"${python}" can't load gamdl. Set "gamdl command" to gamdl's full path.`);
-    throw new Error(`Couldn't read the playlist: ${reason.slice(0, 400)}`);
+    throw new Error(reason.slice(0, 400));
   }
+  try {
+    return JSON.parse(stdout.trim().split("\n").at(-1));
+  } catch {
+    throw new Error(`the helper gave no answer (${reason.slice(0, 200)})`);
+  }
+}
+
+// ----- without gamdl -----
+
+// Downloads need gamdl; playlist import doesn't. Fail a search early with a
+// clear reason, so Aurral moves on to the next source.
+async function requireGamdl(settings) {
+  if (await gamdlInstalled(settings)) return;
+  throw new Error(
+    `Can't find "${commandOf(settings)}", so Apple Music can't download. Install gamdl (or set "gamdl command" to its full path), or, if you only import playlists, turn off "Tracks and albums" under Adds on this plugin's page.`,
+  );
+}
+
+// Test without gamdl: only playlist import can work, so check what it needs.
+async function playlistOnlyTest(mode, dataFolder) {
+  const auth = await importAuth(mode);
+  let developerToken = auth.developerToken;
+  if (!developerToken)
+    developerToken = await webTokenOf(dataFolder).catch((error) => {
+      throw new Error(`Playlist import can't read music.apple.com: ${error.message}`);
+    });
+  let scope = "public and shared playlists. Add a Media User Token to import unshared playlists from your library too";
+  if (auth.mediaUserToken) {
+    const session = { auth, dataFolder, developerToken, deadline: Date.now() + 30_000 };
+    await appleApi(session, "/v1/me/account", { meta: "subscription" });
+    scope = "public, shared and library playlists. Your sign-in works";
+  }
+  return `gamdl isn't installed, so this plugin only imports Apple Music playlists: ${scope}. To download from Apple Music too, install gamdl. Otherwise, turn off "Tracks and albums" under Adds.`;
+}
+
+async function importPlaylist({ settings, dataFolder, url }) {
+  const deadline = Date.now() + IMPORT_BUDGET_MS;
+  const text = String(url ?? "").trim();
+  const link = playlistLink(text);
+  if (!link) throw new Error("Paste an Apple Music playlist link, like https://music.apple.com/ph/playlist/…/pl.u-…");
+  const mode = modeOf(settings, dataFolder);
   let playlist;
   try {
-    playlist = JSON.parse(stdout.trim().split("\n").at(-1));
-  } catch {
-    throw new Error(`Couldn't read the playlist: the helper gave no answer (${reason.slice(0, 200)})`);
+    playlist = await readPlaylist(link, mode, dataFolder, deadline);
+  } catch (error) {
+    const script = error instanceof AppleMusicAnswer ? null : await gamdlInstalled(settings);
+    if (!script) throw new Error(`Couldn't read the playlist: ${error.message}`);
+    console.log(`Couldn't read the playlist directly (${error.message}). Asking gamdl instead.`);
+    try {
+      playlist = await readWithGamdl({ script, mode, link: text, deadline });
+    } catch (fallbackError) {
+      throw new Error(`Couldn't read the playlist: ${error.message}. gamdl couldn't either: ${fallbackError.message}`);
+    }
   }
   console.log(`Read "${playlist.name}" with ${playlist.tracks?.length ?? 0} songs`);
   return playlist;
@@ -582,6 +882,7 @@ export default {
   async test({ settings, dataFolder }) {
     const storefront = storefrontOf(settings);
     const mode = modeOf(settings, dataFolder);
+    if (!(await gamdlInstalled(settings))) return { message: await playlistOnlyTest(mode, dataFolder) };
     await checkAuth(mode);
     const { code, lines } = await runCommand(commandOf(settings), ["--version"], { timeoutMs: 10_000 }).catch(
       (error) => {
@@ -612,6 +913,7 @@ export default {
     async search({ settings, dataFolder, track, upgrade }) {
       const mode = modeOf(settings, dataFolder);
       if (!worthUpgrading(upgrade, mode)) return [];
+      await requireGamdl(settings);
       const term = searchTerm(track.artist, track.title);
       if (!term) return [];
       const storefront = storefrontOf(settings);
@@ -635,6 +937,7 @@ export default {
     async searchAlbum({ settings, dataFolder, album, upgrade }) {
       const mode = modeOf(settings, dataFolder);
       if (!worthUpgrading(upgrade, mode)) return [];
+      await requireGamdl(settings);
       const term = searchTerm(album.artist, album.title);
       if (!term) return [];
       const storefront = storefrontOf(settings);
