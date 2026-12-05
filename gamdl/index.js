@@ -25,6 +25,14 @@ const SEARCH_LIMIT = 25;
 // error is "service busy" while a timeout counts against the plugin.
 const SEARCH_GAP_MS = 3_000;
 const MAX_SEARCH_WAIT_MS = 40_000;
+const ITUNES_TIMEOUT_MS = 15_000;
+// Aurral stops a search after 60 seconds. Everything one search call does
+// (catalog, iTunes fallback, a second search for typos) fits in this budget.
+const SEARCH_BUDGET_MS = 50_000;
+// Left for the iTunes fallback when the catalog part fails.
+const ITUNES_RESERVE_MS = 20_000;
+// A second (typo) search only starts with at least this much time left.
+const SECOND_SEARCH_MIN_MS = 15_000;
 const RATE_LIMIT_PAUSE_MS = 60_000;
 
 // Aurral gives a download 30 minutes. Stop gamdl before that so a slow
@@ -160,16 +168,18 @@ function mergeResults(first, second, idOf = (result) => result.id) {
 
 let nextSearchAt = 0;
 
-async function itunesSearch(params, url = SEARCH_URL) {
+async function itunesSearch(params, url = SEARCH_URL, deadline = Date.now() + MAX_SEARCH_WAIT_MS + ITUNES_TIMEOUT_MS) {
   const now = Date.now();
   const at = Math.max(now, nextSearchAt);
-  if (at - now > MAX_SEARCH_WAIT_MS)
+  // Wait for a turn only if the search can still finish in time.
+  if (at - now > Math.min(MAX_SEARCH_WAIT_MS, deadline - now - 5_000))
     throw new Error("Apple Music search is busy (about 20 searches a minute). Try again shortly.");
   nextSearchAt = at + SEARCH_GAP_MS;
   if (at > now) await new Promise((resolve) => setTimeout(resolve, at - now));
 
   const query = new URLSearchParams({ media: "music", limit: String(SEARCH_LIMIT), ...params });
-  const response = await fetch(`${url}?${query}`, { signal: AbortSignal.timeout(15_000) });
+  const timeoutMs = Math.min(ITUNES_TIMEOUT_MS, deadline - Date.now());
+  const response = await fetch(`${url}?${query}`, { signal: AbortSignal.timeout(timeoutMs) });
   if (response.status === 403 || response.status === 429) {
     nextSearchAt = Date.now() + RATE_LIMIT_PAUSE_MS;
     throw new Error(`Apple Music search is rate limiting (HTTP ${response.status}). Pausing for a minute.`);
@@ -190,12 +200,12 @@ const searchTerm = (...parts) =>
 // streaming flag, so one lookup lists the albums' tracks with theirs, and
 // albums whose tracks are all unstreamable are dropped. Albums the lookup
 // doesn't cover are kept, so a short or failed lookup never hides one.
-async function streamableAlbums(results, storefront) {
+async function streamableAlbums(results, storefront, deadline) {
   if (!results.length) return results;
   const ids = results.map((result) => result.id);
   let items;
   try {
-    items = await itunesSearch({ id: ids.join(","), entity: "song", country: storefront, limit: "200" }, LOOKUP_URL);
+    items = await itunesSearch({ id: ids.join(","), entity: "song", country: storefront, limit: "200" }, LOOKUP_URL, deadline);
   } catch (error) {
     console.log(`Couldn't check which albums stream: ${error.message}`);
     return results;
@@ -223,10 +233,14 @@ async function streamableAlbums(results, storefront) {
 // failure it's used for a while before the catalog is tried again.
 
 const CATALOG_SEARCH_LIMIT = 25;
-const CATALOG_GAP_MS = 500;
-const MAX_CATALOG_WAIT_MS = 30_000;
-const CATALOG_DEADLINE_MS = 15_000;
+const CATALOG_GAP_MS = 200;
 const CATALOG_RETRY_MS = 10 * 60_000;
+// Each step of a catalog search has its own time: reading the web player's
+// token (only when there's no saved one), waiting for a turn, and the request,
+// which starts counting only when it's sent.
+const TOKEN_DISCOVERY_MS = 10_000;
+const MAX_CATALOG_WAIT_MS = 10_000;
+const CATALOG_REQUEST_MS = 10_000;
 let nextCatalogAt = 0;
 let catalogDownUntil = 0;
 let catalogDownReason = "";
@@ -254,7 +268,8 @@ function fromCatalog(item) {
   if (item.type === "albums")
     return {
       wrapperType: "collection",
-      collectionType: attributes.isCompilation ? "Compilation" : "Album",
+      collectionType: "Album",
+      isCompilation: attributes.isCompilation === true,
       collectionId: item.id,
       collectionName: attributes.name,
       artistName: attributes.artistName,
@@ -269,18 +284,17 @@ function fromCatalog(item) {
 // Too many searches queued at once: a busy source, not a broken catalog.
 class SearchBusy extends Error {}
 
-async function catalogSearch(term, entity, storefront, dataFolder) {
-  const wait = nextCatalogAt - Date.now();
-  if (wait > MAX_CATALOG_WAIT_MS) throw new SearchBusy("Apple Music search is busy. Try again shortly.");
+// `deadline` is when the catalog part of the search has to be done.
+async function catalogSearch(term, entity, storefront, dataFolder, deadline) {
+  const within = (ms) => Math.min(Date.now() + ms, deadline);
+  const developerToken = await webTokenOf(dataFolder, { deadline: within(TOKEN_DISCOVERY_MS) });
+  const wait = Math.max(0, nextCatalogAt - Date.now());
+  if (wait > Math.min(MAX_CATALOG_WAIT_MS, deadline - Date.now() - 2_000))
+    throw new SearchBusy("Apple Music search is busy. Try again shortly.");
   nextCatalogAt = Math.max(Date.now(), nextCatalogAt) + CATALOG_GAP_MS;
   if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
   const type = entity === "album" ? "albums" : "songs";
-  const session = {
-    auth: {},
-    dataFolder,
-    deadline: Date.now() + CATALOG_DEADLINE_MS,
-    developerToken: await webTokenOf(dataFolder),
-  };
+  const session = { auth: {}, dataFolder, deadline: within(CATALOG_REQUEST_MS), developerToken };
   const body = await appleApi(session, `/v1/catalog/${storefront}/search`, {
     term,
     types: type,
@@ -293,10 +307,13 @@ async function catalogSearch(term, entity, storefront, dataFolder) {
 }
 
 // One search: Apple Music's catalog, or iTunes Search while the catalog fails.
-async function appleSearch({ term, entity, storefront, dataFolder, retryCatalog = false }) {
+// The catalog part leaves time for the iTunes fallback when there's room, and
+// always gets up to one request's worth.
+async function appleSearch({ term, entity, storefront, dataFolder, deadline, retryCatalog = false }) {
   if (retryCatalog || Date.now() >= catalogDownUntil) {
+    const catalogBy = Math.max(deadline - ITUNES_RESERVE_MS, Math.min(deadline, Date.now() + CATALOG_REQUEST_MS));
     try {
-      const items = await catalogSearch(term, entity, storefront, dataFolder);
+      const items = await catalogSearch(term, entity, storefront, dataFolder, catalogBy);
       catalogDownUntil = 0;
       console.log(`Apple Music search for "${term}" (${entity}s): ${items.length} result(s)`);
       return { items, catalog: true };
@@ -309,7 +326,7 @@ async function appleSearch({ term, entity, storefront, dataFolder, retryCatalog 
       );
     }
   }
-  const items = await itunesSearch({ term, entity, country: storefront });
+  const items = await itunesSearch({ term, entity, country: storefront }, SEARCH_URL, deadline);
   console.log(`iTunes search for "${term}" (${entity}s): ${items.length} result(s)`);
   return { items, catalog: false, reason: catalogDownReason };
 }
@@ -322,6 +339,22 @@ function streamableCatalogAlbums(pairs) {
     console.log(`Skipping ${dropped.length} album(s) Apple Music can't stream: ${dropped.map((r) => `"${r.title}" (${r.id})`).join(", ")}`);
   return pairs.filter(({ item }) => item.isStreamable !== false).map(({ result }) => result);
 }
+
+// Compilations are albums too (a soundtrack, say), but a search for one
+// artist's album also lists many unrelated compilations, and Aurral tries only
+// the first few results. Compilations whose title isn't close to the wanted
+// one go after the rest.
+// Related: a close title, or one holding the whole wanted title, as with
+// "… (Original Motion Picture Soundtrack)".
+function relatedTitle(found, wanted) {
+  const a = normalize(found);
+  const b = normalize(wanted);
+  return similarity(a, b) >= CLOSE_TITLE || (b.length >= 4 && a.includes(b));
+}
+const unrelatedCompilation = ({ item, result }, title) =>
+  (item.isCompilation === true || item.collectionType === "Compilation") && !relatedTitle(result.title, title);
+const unrelatedCompilationsLast = (pairs, title) =>
+  [...pairs].sort((a, b) => unrelatedCompilation(a, title) - unrelatedCompilation(b, title));
 
 // Clean versions last, so the original is tried first when both match.
 const cleanLast = (items, field) =>
@@ -344,7 +377,8 @@ function trackResult(item, storefront, mode) {
 }
 
 function albumResult(item, storefront, mode) {
-  if (item?.wrapperType !== "collection" || item.collectionType !== "Album") return null;
+  // iTunes Search calls compilations "Compilation"; the catalog flags them.
+  if (item?.wrapperType !== "collection" || !["Album", "Compilation"].includes(item.collectionType)) return null;
   if (!item.collectionId || !item.collectionName || !item.artistName) return null;
   const year = Number.parseInt(String(item.releaseDate ?? "").slice(0, 4), 10);
   return {
@@ -694,10 +728,12 @@ function tokenExpiry(token) {
 
 const usable = (entry) => Boolean(entry && entry.expiresAt - Date.now() > WEB_TOKEN_MARGIN_MS);
 
-async function webText(url) {
+async function webText(url, deadline) {
+  const left = Math.min(20_000, deadline - Date.now());
+  if (left <= 0) throw new Error(`Ran out of time reading ${new URL(url).host}`);
   let response;
   try {
-    response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+    response = await fetch(url, { signal: AbortSignal.timeout(left) });
   } catch (error) {
     throw new Error(`Can't reach ${new URL(url).host}: ${error.cause?.code ?? error.message}`);
   }
@@ -705,18 +741,19 @@ async function webText(url) {
   return response.text();
 }
 
-async function discoverWebToken() {
-  const home = await webText(APPLE_MUSIC_WEB);
+async function discoverWebToken(deadline) {
+  const home = await webText(APPLE_MUSIC_WEB, deadline);
   const script = WEB_SCRIPT.exec(home)?.[1];
   if (!script) throw new Error("Couldn't find the web player's script on music.apple.com");
-  const token = WEB_TOKEN.exec(await webText(new URL(script, `${APPLE_MUSIC_WEB}/`).href))?.[1];
+  const token = WEB_TOKEN.exec(await webText(new URL(script, `${APPLE_MUSIC_WEB}/`).href, deadline))?.[1];
   if (!token) throw new Error("Couldn't find the web player's token on music.apple.com");
   return token;
 }
 
 // The token is public (every visitor's browser gets it), so it's kept in the
 // plugin's data folder and reused until a day before it expires.
-async function webTokenOf(dataFolder, { renew = false } = {}) {
+// `deadline` bounds reading a new token from the website (both requests).
+async function webTokenOf(dataFolder, { renew = false, deadline = Date.now() + 40_000 } = {}) {
   const file = path.join(dataFolder, WEB_TOKEN_FILE);
   if (!renew) {
     if (usable(webToken)) return webToken.value;
@@ -727,7 +764,7 @@ async function webTokenOf(dataFolder, { renew = false } = {}) {
       return entry.value;
     }
   }
-  const value = await discoverWebToken();
+  const value = await discoverWebToken(deadline);
   // A token without an expiry date is used for a day, then read again.
   webToken = { value, expiresAt: tokenExpiry(value) || Date.now() + 2 * WEB_TOKEN_MARGIN_MS };
   await mkdir(dataFolder, { recursive: true })
@@ -777,7 +814,7 @@ async function appleApi(session, where, params = {}, { notFound, emptyIfMissing 
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
   for (let attempt = 1; ; attempt++) {
     const left = session.deadline - Date.now();
-    if (left <= 0) throw new AppleMusicAnswer("Reading the playlist took too long. Try again later.");
+    if (left <= 0) throw new AppleMusicAnswer("Apple Music took too long to answer. Try again later.");
     const headers = { authorization: `Bearer ${session.developerToken}`, origin: APPLE_MUSIC_WEB };
     if (session.auth.mediaUserToken) headers.cookie = `media-user-token=${session.auth.mediaUserToken}`;
     let response;
@@ -790,7 +827,7 @@ async function appleApi(session, where, params = {}, { notFound, emptyIfMissing 
     if (status === 401 && !session.auth.developerToken && !session.renewed) {
       // Apple may have replaced the saved web token. Read a new one, once.
       session.renewed = true;
-      session.developerToken = await webTokenOf(session.dataFolder, { renew: true });
+      session.developerToken = await webTokenOf(session.dataFolder, { renew: true, deadline: session.deadline });
       continue;
     }
     if ((status === 429 || status >= 500) && attempt < 3) {
@@ -849,7 +886,7 @@ async function readPlaylist(link, mode, dataFolder, deadline) {
     throw new AppleMusicAnswer(
       "Playlists in your library that you haven't shared need a Media User Token, a cookies file or Wrapper v2. Shared playlist links work without one.",
     );
-  const session = { auth, dataFolder, deadline, developerToken: auth.developerToken ?? (await webTokenOf(dataFolder)) };
+  const session = { auth, dataFolder, deadline, developerToken: auth.developerToken ?? (await webTokenOf(dataFolder, { deadline })) };
   // A catalog link names its storefront; a library playlist is the account's.
   const base = link.library
     ? `/v1/me/library/playlists/${link.id}`
@@ -936,6 +973,24 @@ async function readWithGamdl({ script, mode, link, deadline }) {
   }
 }
 
+// ----- search helpers -----
+
+// The second search for typos is a bonus: it runs only with time to spare,
+// and if it fails, the first search's results still count.
+async function secondSearch(note, deadline, run) {
+  if (deadline - Date.now() < SECOND_SEARCH_MIN_MS) {
+    console.log(`${note.split(";")[0]}, but there's no time left for a second search`);
+    return [];
+  }
+  console.log(note);
+  try {
+    return await run();
+  } catch (error) {
+    console.log(`The second search failed (${error.message}); keeping the first results`);
+    return [];
+  }
+}
+
 // ----- without gamdl -----
 
 // Downloads need gamdl; playlist import doesn't. Fail a search early with a
@@ -1013,7 +1068,14 @@ export default {
       lossless = ` Wrapper v2 ${wrapperVersion} is signed in, so downloads are lossless (${settings.hires === true ? "up to hi-res" : "up to 48 kHz"}) and saved as FLAC.`;
     }
 
-    const search = await appleSearch({ term: "piano", entity: "song", storefront, dataFolder, retryCatalog: true });
+    const search = await appleSearch({
+      term: "piano",
+      entity: "song",
+      storefront,
+      dataFolder,
+      deadline: Date.now() + SEARCH_BUDGET_MS,
+      retryCatalog: true,
+    });
     if (!search.items.length) throw new Error(`Apple Music search found nothing in the ${storefront.toUpperCase()} storefront`);
     const how = search.catalog
       ? ""
@@ -1031,15 +1093,16 @@ export default {
       const term = searchTerm(track.artist, track.title);
       if (!term) return [];
       const storefront = storefrontOf(settings);
+      const deadline = Date.now() + SEARCH_BUDGET_MS;
       const songs = async (term) =>
-        cleanLast((await appleSearch({ term, entity: "song", storefront, dataFolder })).items, "trackExplicitness")
+        cleanLast((await appleSearch({ term, entity: "song", storefront, dataFolder, deadline })).items, "trackExplicitness")
           .map((item) => trackResult(item, storefront, mode))
           .filter(Boolean);
       const results = await songs(term);
       const fallback = track.artist ? searchTerm(track.artist, track.album) : "";
       if (!fallback || fallback === term || isClose(results, track.artist, track.title)) return results;
-      console.log(`Nothing close to "${track.title}"; searching "${fallback}"`);
-      return mergeResults(results, await songs(fallback));
+      const more = await secondSearch(`Nothing close to "${track.title}"; searching "${fallback}"`, deadline, () => songs(fallback));
+      return mergeResults(results, more);
     },
 
     async download({ settings, dataFolder, result, directory }) {
@@ -1058,8 +1121,9 @@ export default {
       // Catalog results say whether an album streams; iTunes results need a
       // lookup. Closeness is judged before either check, as before.
       let usedItunes = false;
+      const deadline = Date.now() + SEARCH_BUDGET_MS;
       const albums = async (term) => {
-        const { items, catalog } = await appleSearch({ term, entity: "album", storefront, dataFolder });
+        const { items, catalog } = await appleSearch({ term, entity: "album", storefront, dataFolder, deadline });
         if (!catalog) usedItunes = true;
         return cleanLast(items, "collectionExplicitness")
           .map((item) => ({ item, result: albumResult(item, storefront, mode) }))
@@ -1069,10 +1133,15 @@ export default {
       const fallback = searchTerm(album.artist);
       const close =
         !fallback || fallback === term || isClose(pairs.map(({ result }) => result), album.artist, album.title);
-      if (!close) console.log(`No album close to "${album.title}"; listing albums by "${fallback}"`);
-      const all = close ? pairs : mergeResults(pairs, await albums(fallback), ({ result }) => result.id);
-      const found = streamableCatalogAlbums(all);
-      return usedItunes ? streamableAlbums(found, storefront) : found;
+      const all = close
+        ? pairs
+        : mergeResults(
+            pairs,
+            await secondSearch(`No album close to "${album.title}"; listing albums by "${fallback}"`, deadline, () => albums(fallback)),
+            ({ result }) => result.id,
+          );
+      const found = streamableCatalogAlbums(unrelatedCompilationsLast(all, album.title));
+      return usedItunes ? streamableAlbums(found, storefront, deadline) : found;
     },
 
     async downloadAlbum({ settings, dataFolder, result, directory }) {
